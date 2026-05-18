@@ -1,14 +1,82 @@
 steps:
-# 1. Build the container image
+- name: 'python:3.7-slim'
+  id: Test
+  entrypoint: /bin/sh
+  args:
+  - -c
+  - 'pip install flask && python test_app.py -v'
 - name: 'gcr.io/cloud-builders/docker'
-  args: ['build', '-t', '${_REGION}-docker.pkg.dev/${PROJECT_ID}/my-repository/hello-cloudbuild:$COMMIT_SHA', '.']
-
-# 2. Push the container image to Artifact Registry
+  id: Build
+  args:
+  - 'build'
+  - '-t'
+  - 'us-west1-docker.pkg.dev/qwiklabs-gcp-01-12018f77d6c8/my-repository/hello-cloudbuild:$SHORT_SHA'
+  - '.'
 - name: 'gcr.io/cloud-builders/docker'
-  args: ['push', '${_REGION}-docker.pkg.dev/${PROJECT_ID}/my-repository/hello-cloudbuild:$COMMIT_SHA']
-
-substitutions:
-  _REGION: us-west1
-
+  id: Push
+  args:
+  - 'push'
+  - 'us-west1-docker.pkg.dev/qwiklabs-gcp-01-12018f77d6c8/my-repository/hello-cloudbuild:$SHORT_SHA'
+- name: 'gcr.io/cloud-builders/git'
+  secretEnv: ['SSH_KEY']
+  entrypoint: 'bash'
+  args:
+  - -c
+  - |
+    echo "$$SSH_KEY" >> /root/.ssh/id_rsa
+    chmod 400 /root/.ssh/id_rsa
+    cp known_hosts.github /root/.ssh/known_hosts
+  volumes:
+  - name: 'ssh'
+    path: /root/.ssh
+- name: 'gcr.io/cloud-builders/git'
+  args:
+  - clone
+  - --recurse-submodules
+  - git@github.com/dhanushrajs-28/hello-cloudbuild-env.git
+  volumes:
+  - name: ssh
+    path: /root/.ssh
+- name: 'gcr.io/cloud-builders/gcloud'
+  id: Change directory
+  entrypoint: /bin/sh
+  args:
+  - '-c'
+  - |
+    cd hello-cloudbuild-env && \
+    git checkout candidate && \
+    git config user.email $(gcloud auth list --filter=status:ACTIVE --format='value(account)')
+  volumes:
+  - name: ssh
+    path: /root/.ssh
+- name: 'gcr.io/cloud-builders/gcloud'
+  id: Generate manifest
+  entrypoint: /bin/sh
+  args:
+  - '-c'
+  - |
+     sed "s/GOOGLE_CLOUD_PROJECT/qwiklabs-gcp-01-12018f77d6c8/g" kubernetes.yaml.tpl | \
+     sed "s/COMMIT_SHA/$SHORT_SHA/g" > hello-cloudbuild-env/kubernetes.yaml
+  volumes:
+  - name: ssh
+    path: /root/.ssh
+- name: 'gcr.io/cloud-builders/gcloud'
+  id: Push manifest
+  entrypoint: /bin/sh
+  args:
+  - '-c'
+  - |
+    set -x && \
+    cd hello-cloudbuild-env && \
+    git add kubernetes.yaml && \
+    git commit -m "Deploying image us-west1-docker.pkg.dev/qwiklabs-gcp-01-12018f77d6c8/my-repository/hello-cloudbuild:$SHORT_SHA" && \
+    git push origin candidate
+  volumes:
+  - name: ssh
+    path: /root/.ssh
+availableSecrets:
+  secretManager:
+  - versionName: projects/912621985106/secrets/ssh_key_secret/versions/1
+    env: 'SSH_KEY'
 options:
   logging: CLOUD_LOGGING_ONLY
